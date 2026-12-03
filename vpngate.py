@@ -53,6 +53,11 @@ DEFAULT_VPNGATE_MIRROR = (
 )
 DEFAULT_OPTIMAL_API = ""
 
+# 优选 API 只认这两个端口：Cloudflare 入口只在 443 / 8443 上提供服务，
+# 776771 / 天诚这类全量列表里的 16102、18002、1891 等端口基本连不上，
+# 放进来只会占 nodes.txt 的入口位置，所以在拉取时就直接丢掉。
+ALLOWED_OPTIMAL_PORTS = frozenset({443, 8443})
+
 # 占位符检测：命中任意一个就认为用户还没配置
 PLACEHOLDER_MARKERS = ("你的", "YOUR_", "YOUR-", "example.com", "yourdomain")
 
@@ -60,28 +65,6 @@ PLACEHOLDER_MARKERS = ("你的", "YOUR_", "YOUR-", "example.com", "yourdomain")
 DEFAULT_EDGE_HOSTS = [
     "219.76.13.177:443",
     "219.76.13.166:443",
-    "172.237.6.212:443",
-    "172.104.120.92:443",
-    "43.170.8.95:443",
-    "168.107.90.208:443",
-    "206.189.95.233:443",
-    "64.110.82.71:443",
-    "104.17.145.145:443",
-    "172.64.148.174:443",
-    "104.18.32.241:443",
-    "162.159.198.1:443",
-    "162.159.197.1:443",
-    "www.shopify.com:443",
-    "shopify.com:443",
-    "openai.com:443",
-    "www.visa.com:443",
-    "www.glassdoor.com:443",
-    "store.ubi.com:443",
-    "www.udemy.com:443",
-    "time.is:443",
-    "ip.sb:443",
-    "www.allianz.com:443",
-    "www.decathlon.com:443",
     "serviceshub.samsclub.com:443",
     "www.speedtest.net:443",
     "staticdelivery.nexusmods.com:443",
@@ -904,13 +887,22 @@ def fetch_optimal_endpoints(cfg: Config, session: requests.Session) -> list[str]
                 log("OPTIMAL API", f"API 返回状态码异常: {response.status_code}")
                 continue
             count = 0
+            dropped_ports = 0
             for line in response.text.splitlines():
                 endpoint = normalize_endpoint(line)
-                if endpoint and endpoint not in seen:
+                if not endpoint:
+                    continue
+                # 只保留 443 / 8443：静态池不受影响，只筛 API 拉回来的全量列表。
+                if int(endpoint.rsplit(":", 1)[1]) not in ALLOWED_OPTIMAL_PORTS:
+                    dropped_ports += 1
+                    continue
+                if endpoint not in seen:
                     seen.add(endpoint)
                     endpoints.append(endpoint)
                     count += 1
             log("OPTIMAL API", f"成功从 API 获取到 {count} 个优选端点")
+            if dropped_ports:
+                log("OPTIMAL API", f"已过滤 {dropped_ports} 个非标准端口端点（只保留 443/8443）")
         except Exception as exc:  # noqa: BLE001
             log("OPTIMAL API", f"拉取优选 API 失败 ({url}): {exc}")
     return endpoints

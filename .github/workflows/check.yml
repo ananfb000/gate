@@ -71,7 +71,7 @@ jobs:
           CHECK_TIMEOUT: ${{ github.event.inputs.timeout || '25' }}
           MAX_CHECK_NODES: ${{ github.event.inputs.max_nodes || '0' }}
           MIN_SUCCESS_RATIO: '0.1'
-          OPTIMAL_API: "https://445569.pages.dev/https://raw.githubusercontent.com/svip-s/cloudflare_ip/main/best_ips.txt,https://raw.githubusercontent.com/LancelotRar/best-cf-ips/main/best-cf-ip-scanned-top50.txt,https://bestcf.pages.dev/vps789/top20.txt,https://776771.xyz/hk-tw-jp-kr-sg-us=5"
+          OPTIMAL_API: "https://445569.pages.dev/raw.githubusercontent.com/svip-s/cloudflare_ip/main/best_ips.txt,https://445569.pages.dev/raw.githubusercontent.com/LancelotRar/best-cf-ips/main/best-cf-ip-scanned-top50.txt,https://bestcf.pages.dev/vps789/top20.txt,https://776771.xyz/hk-tw-jp-kr-sg-us=5"
         run: python vpngate.py
 
       - name: Ensure GitHub Pages is enabled

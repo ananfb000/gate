@@ -426,10 +426,11 @@ def test_apply_history_stable_only_when_previous_success():
 
 
 class _FakeResponse:
-    def __init__(self, status_code=200, payload=None, json_error=False):
+    def __init__(self, status_code=200, payload=None, json_error=False, text=""):
         self.status_code = status_code
         self._payload = payload
         self._json_error = json_error
+        self.text = text
 
     def json(self):
         if self._json_error:
@@ -464,6 +465,45 @@ def test_fetch_previous_data_ok_and_failures():
         assert vpngate.fetch_previous_data(cfg, _FakeSession(bad)) is None
     assert vpngate.fetch_previous_data(
         make_config(nodes_url="https://owner.github.io/repo/"), _FakeSession([])) is None
+
+
+# ---------------------------------------------------------------------------
+# 优选 API：只保留 443 / 8443，丢掉全量列表里的非标准端口
+# ---------------------------------------------------------------------------
+def test_fetch_optimal_endpoints_filters_nonstandard_ports():
+    cfg = make_config(optimal_api="https://a.example.com/all.txt,https://b.example.com/all.txt")
+    session = _FakeSession([
+        _FakeResponse(200, text=(
+            "1.2.3.4:443#HK 12ms\n"
+            "5.6.7.8:16102#HK 90ms\n"
+            "9.9.9.9:18002#JP 150ms\n"
+            "1.2.3.4:443#HK 12ms\n"
+        )),
+        _FakeResponse(200, text=(
+            "10.0.0.1:8443#天诚优选\n"
+            "10.0.0.2:1891#天诚优选\n"
+            "10.0.0.3:443#天诚优选\n"
+        )),
+    ])
+    assert vpngate.fetch_optimal_endpoints(cfg, session) == [
+        "1.2.3.4:443",
+        "10.0.0.1:8443",
+        "10.0.0.3:443",
+    ]
+
+
+def test_get_combined_edge_hosts_keeps_static_pool_unfiltered():
+    cfg = make_config(
+        edge_hosts=("static.example.com:443",),
+        optimal_api="https://a.example.com/all.txt",
+    )
+    session = _FakeSession([
+        _FakeResponse(200, text="1.2.3.4:1891#天诚优选\n1.2.3.5:443#HK 20ms\n"),
+    ])
+    assert vpngate.get_combined_edge_hosts(cfg, session) == [
+        "static.example.com:443",
+        "1.2.3.5:443",
+    ]
 
 
 # ---------------------------------------------------------------------------

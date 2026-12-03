@@ -51,7 +51,7 @@ DEFAULT_VPNGATE_API = "http://www.vpngate.net/api/iphone/"
 DEFAULT_VPNGATE_MIRROR = (
     "https://raw.githubusercontent.com/fdciabdul/Vpngate-Scraper-API/main/json/data.json"
 )
-DEFAULT_OPTIMAL_API = "https://090227.pages.dev/ct?ips=6&port=443"
+DEFAULT_OPTIMAL_API = "https://090227.pages.dev/ct?ips=6&port=443,https://bestcf.pages.dev/vps789/top20.txt,https://776771.xyz/all.txt"
 
 # 占位符检测：命中任意一个就认为用户还没配置
 PLACEHOLDER_MARKERS = ("你的", "YOUR_", "YOUR-", "example.com", "yourdomain")

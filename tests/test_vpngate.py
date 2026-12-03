@@ -28,6 +28,7 @@ def make_config(**overrides):
         min_success_ratio=0.0,
         max_residential_per_country=20,
         max_datacenter_per_country=10,
+        max_unknown_per_country=5,
     )
     values.update(overrides)
     return vpngate.Config(**values)
@@ -212,6 +213,49 @@ def test_classify_falls_back_to_org_keywords():
     assert vpngate.classify_network(None, None) == "unknown"
 
 
+def test_classify_detailed_worker_flag_has_high_confidence():
+    assert vpngate.classify_network_detailed("GOOGLE LLC", True) == (
+        "datacenter", 0.95, "worker_is_datacenter=true",
+    )
+    assert vpngate.classify_network_detailed("GOOGLE LLC", False) == (
+        "residential", 0.9, "worker_is_datacenter=false",
+    )
+
+
+def test_classify_detailed_keyword_match_has_low_confidence():
+    label, confidence, reason = vpngate.classify_network_detailed("NTT EAST", None)
+    assert (label, confidence) == ("residential", 0.65)
+    assert reason.startswith("org_keyword:")
+    assert vpngate.classify_network_detailed("QuadraNet Enterprises", None)[0] == "datacenter"
+    assert vpngate.classify_network_detailed(None, None) == ("unknown", 0.0, "no_signal")
+
+
+def test_classify_detailed_new_keywords():
+    # 韩国 / 欧美家宽 ISP
+    for org in ("KT Corporation", "SK Broadband", "SK Telecom", "LG Uplus",
+                "Spectrum", "Charter Communications", "Cox Communications",
+                "Frontier Communications", "CenturyLink"):
+        assert vpngate.classify_network(org, None) == "residential", org
+    # 机房
+    for org in ("QuadraNet", "Choopa", "Contabo", "IONOS", "Oracle Cloud"):
+        assert vpngate.classify_network(org, None) == "datacenter", org
+    # Worker 标记优先于关键字
+    assert vpngate.classify_network("KT Corporation", True) == "datacenter"
+
+
+def test_config_load_defaults_concurrency_16_and_unknown_cap(monkeypatch):
+    monkeypatch.setenv("CHECK_WORKER", "https://check.test.local/check?sstp=vpn:vpn@")
+    for key in ("CHECK_CONCURRENCY", "MAX_UNKNOWN_PER_COUNTRY", "MIN_SUCCESS_RATIO",
+                "DOMAIN", "EDGE_HOSTS", "HOSTS_ENTRY"):
+        monkeypatch.delenv(key, raising=False)
+    cfg = vpngate.Config.load()
+    assert cfg.concurrency == 16
+    assert cfg.max_unknown_per_country == 5
+    assert cfg.min_success_ratio == 0.0
+    monkeypatch.setenv("MAX_UNKNOWN_PER_COUNTRY", "2")
+    assert vpngate.Config.load().max_unknown_per_country == 2
+
+
 # ---------------------------------------------------------------------------
 # 产物
 # ---------------------------------------------------------------------------
@@ -292,6 +336,202 @@ def test_build_outputs_stats_and_country_grouping():
     assert group["datacenter"] == 1
     assert group["nodes"][0]["host"] == "a.opengw.net"
     assert "available" not in data
+
+
+def test_build_nodes_text_unknown_has_own_cap_not_datacenter():
+    nodes = (
+        [{"host": f"dc{i}.opengw.net", "port": 443, "residential": "datacenter", "latency_ms": i}
+         for i in range(3)]
+        + [{"host": f"u{i}.opengw.net", "port": 443, "residential": "unknown", "latency_ms": 100 + i}
+           for i in range(12)]
+        + [{"host": f"r{i}.opengw.net", "port": 443, "residential": "residential", "latency_ms": i}
+           for i in range(2)]
+    )
+    data = {"countries": {"JP": {"code": "JP", "name": "日本", "nodes": nodes}}}
+    cfg = make_config(max_residential_per_country=2, max_datacenter_per_country=2,
+                      max_unknown_per_country=2)
+    lines = vpngate.build_nodes_text(data, ["edge.example.com:443"], cfg).strip().splitlines()
+    assert len(lines) == 6  # 住宅 2 + 机房 2 + 未知 2，未知没有挤占机房名额
+    assert sum("机房" in line for line in lines) == 2
+    assert sum("未知" in line for line in lines) == 2
+
+
+def test_build_nodes_text_stable_first_within_kind():
+    data = {"countries": {"JP": {"code": "JP", "name": "日本", "nodes": [
+        {"host": "new.opengw.net", "port": 443, "residential": "residential",
+         "latency_ms": 10, "stable": False},
+        {"host": "old.opengw.net", "port": 443, "residential": "residential",
+         "latency_ms": 100, "stable": True},
+    ]}}}
+    cfg = make_config(max_residential_per_country=1, max_datacenter_per_country=0,
+                      max_unknown_per_country=0)
+    text = vpngate.build_nodes_text(data, ["edge.example.com:443"], cfg)
+    assert "old.opengw.net" in text
+    assert "new.opengw.net" not in text
+
+
+def test_build_outputs_new_stats():
+    results = [
+        {"host": "a.opengw.net", "port": 443, "success": True, "country": "Japan",
+         "country_code": "JP", "residential": "residential", "residential_confidence": 0.9,
+         "latency_ms": 40, "worker_error": False, "retried": True, "stable": True},
+        {"host": "b.opengw.net", "port": 443, "success": True, "country": "Japan",
+         "country_code": "JP", "residential": "residential", "residential_confidence": 0.65,
+         "latency_ms": 10, "worker_error": False, "retried": False, "stable": False},
+        {"host": "c.opengw.net", "port": 443, "success": False, "country": "Japan",
+         "country_code": "JP", "residential": "unknown", "latency_ms": None,
+         "worker_error": True, "retried": True, "stable": False},
+    ]
+    data = vpngate.build_outputs(results=results, raw_count=3, sstp_count=3,
+                                 source="test", worker_host="worker.example.com",
+                                 duration_s=1.0, timed_out=0)
+    assert data["stats"]["residential_high_confidence"] == 1
+    assert data["stats"]["stable"] == 1
+    assert data["stats"]["new"] == 1
+    assert data["stats"]["worker_retried"] == 2
+    assert data["countries"]["JP"]["stable"] == 1
+    assert data["countries"]["JP"]["new"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 历史稳定性
+# ---------------------------------------------------------------------------
+def _result(host, success=True):
+    return {"host": host, "port": 443, "success": success, "country": "Japan",
+            "country_code": "JP", "residential": "residential", "latency_ms": 10}
+
+
+def test_apply_history_no_previous_is_first_round():
+    results = [_result("a.opengw.net"), _result("b.opengw.net", success=False)]
+    vpngate.apply_history(results, None)
+    assert results[0]["stable"] is True
+    assert results[0]["consecutive_successes"] == 1
+    assert results[0]["prev_success"] is False
+    assert results[1]["stable"] is False
+    assert results[1]["consecutive_successes"] == 0
+
+
+def test_apply_history_stable_only_when_previous_success():
+    previous = {"countries": {"JP": {"nodes": [
+        {"host": "a.opengw.net", "port": 443, "success": True},
+        {"host": "c.opengw.net", "port": 443, "success": False},
+    ]}}}
+    results = [_result("a.opengw.net"), _result("b.opengw.net"), _result("c.opengw.net")]
+    vpngate.apply_history(results, previous)
+    assert (results[0]["stable"], results[0]["consecutive_successes"]) == (True, 2)
+    assert (results[1]["stable"], results[1]["consecutive_successes"]) == (False, 1)
+    assert (results[2]["stable"], results[2]["consecutive_successes"]) == (False, 1)
+    assert results[0]["prev_success"] is True
+    assert results[1]["prev_success"] is False
+
+
+class _FakeResponse:
+    def __init__(self, status_code=200, payload=None, json_error=False):
+        self.status_code = status_code
+        self._payload = payload
+        self._json_error = json_error
+
+    def json(self):
+        if self._json_error:
+            raise ValueError("not json")
+        return self._payload
+
+
+class _FakeSession:
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.calls = []
+
+    def get(self, url, timeout=None):
+        self.calls.append(url)
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def test_fetch_previous_data_ok_and_failures():
+    cfg = make_config(nodes_url="https://owner.github.io/repo/nodes.txt")
+    previous = {"countries": {"JP": {"nodes": [{"host": "a.opengw.net", "port": 443}]}}}
+    session = _FakeSession([_FakeResponse(200, previous)])
+    assert vpngate.fetch_previous_data(cfg, session) == previous
+    assert session.calls[0] == "https://owner.github.io/repo/data.json"
+
+    for bad in ([_FakeResponse(404, {})],
+                [_FakeResponse(200, {"no_countries": True})],
+                [_FakeResponse(200, None, json_error=True)],
+                [ConnectionError("down")]):
+        assert vpngate.fetch_previous_data(cfg, _FakeSession(bad)) is None
+    assert vpngate.fetch_previous_data(
+        make_config(nodes_url="https://owner.github.io/repo/"), _FakeSession([])) is None
+
+
+# ---------------------------------------------------------------------------
+# Worker 重试 / 健康检查
+# ---------------------------------------------------------------------------
+def _check_ok_payload():
+    return {
+        "success": True, "responseTime": 120, "colo": "NRT",
+        "exit": {"ip": "198.51.100.7", "country": "Japan", "country_code": "JP",
+                 "city": "Tokyo", "continent": "AS",
+                 "asn": {"asn": 1234, "name": "NTT", "org": "NTT EAST"},
+                 "is_datacenter": False},
+    }
+
+
+def test_check_one_retries_worker_error_then_succeeds():
+    node = Node("a.opengw.net", 443, "1.1.1.1", "Japan", "JP")
+    session = _FakeSession([_FakeResponse(500), _FakeResponse(200, _check_ok_payload())])
+    result = vpngate.check_one(node, session, "https://worker.example.com/check?sstp=vpn:vpn@", 5.0)
+    assert result["success"] is True
+    assert result["retried"] is True
+    assert result["worker_error"] is False
+    assert result["residential"] == "residential"
+    assert result["residential_confidence"] == 0.9
+    assert result["residential_reason"] == "worker_is_datacenter=false"
+
+
+def test_check_one_retries_exception_then_succeeds():
+    node = Node("a.opengw.net", 443, "1.1.1.1", "Japan", "JP")
+    session = _FakeSession([ConnectionError("reset"), _FakeResponse(200, _check_ok_payload())])
+    result = vpngate.check_one(node, session, "https://worker.example.com/check?sstp=vpn:vpn@", 5.0)
+    assert result["success"] is True
+    assert result["retried"] is True
+
+
+def test_check_one_retry_exhausted_is_worker_error():
+    node = Node("a.opengw.net", 443, "1.1.1.1", "Japan", "JP")
+    session = _FakeSession([_FakeResponse(500), _FakeResponse(503)])
+    result = vpngate.check_one(node, session, "https://worker.example.com/check?sstp=vpn:vpn@", 5.0)
+    assert result["success"] is False
+    assert result["retried"] is True
+    assert result["worker_error"] is True
+
+
+def test_check_one_node_failure_is_not_retried():
+    node = Node("a.opengw.net", 443, "1.1.1.1", "Japan", "JP")
+    session = _FakeSession([_FakeResponse(200, {"success": False, "error": "sstp timeout"})])
+    result = vpngate.check_one(node, session, "https://worker.example.com/check?sstp=vpn:vpn@", 5.0)
+    assert result["success"] is False
+    assert result["retried"] is False
+    assert result["worker_error"] is False
+    assert len(session.calls) == 1
+
+
+def test_check_worker_health_ok_even_when_probe_target_is_not_sstp():
+    cfg = make_config()
+    # 探针目标 iplocate 不是 SSTP 节点，payload success=False 仍算 Worker 可用
+    session = _FakeSession([_FakeResponse(200, {"success": False, "error": "not sstp"})])
+    assert vpngate.check_worker_health(cfg, session) is True
+    assert "www.iplocate.io" in session.calls[0]
+
+
+def test_check_worker_health_fails_fast():
+    cfg = make_config()
+    with pytest.raises(SystemExit):
+        vpngate.check_worker_health(cfg, _FakeSession([_FakeResponse(500)]))
+    with pytest.raises(SystemExit):
+        vpngate.check_worker_health(cfg, _FakeSession([ConnectionError("down")]))
 
 
 def test_atomic_write_text(tmp_path):

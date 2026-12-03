@@ -11,6 +11,9 @@
 - 只用 VPN Gate 的 TCP 节点（VPN Gate 的 TCP 端口即 SSTP 端口），并发检测
 - Cloudflare Worker 检测真实出口 IP、ASN、机房/住宅属性、延迟
 - 检测结果自动按国家/地区归类，住宅出口优先
+- 住宅判定带置信度（Worker 标记 0.9/0.95，关键字匹配 0.65），未知节点单独限量
+- 连续两轮通过才算稳定节点，`nodes.txt` 优先放稳定节点
+- Worker 异常自动重试一次，检测前先做健康检查，失败直接退出不浪费检测量
 - 同时产出仪表盘（`index.html`）、结构化数据（`data.json`）、订阅文件（`nodes.txt`）
 - 源站失败自动回退镜像；检测整体失败时**拒绝发布**，不会用空结果覆盖你上一份订阅
 - 所有配置走环境变量 / GitHub Secret，不写死域名
@@ -67,13 +70,14 @@ on:
 | :--- | :--- | :--- |
 | `CHECK_WORKER` | 无（必需） | 检测地址前缀，必须以 `sstp=vpn:vpn@` 结尾。工作流由 Secret `DOMAIN` 拼出 |
 | `DOMAIN` | 无 | 仅工作流使用；Secret 形式，值为 Worker 的 host |
-| `CHECK_CONCURRENCY` | `32` | 并发检测数，建议 16–32 |
+| `CHECK_CONCURRENCY` | `16` | 并发检测数，建议 16 |
 | `CHECK_TIMEOUT` | `25` | 单节点检测超时（秒）。检测 Worker 通常十余秒内返回，不建议设太大 |
 | `CHECK_DEADLINE` | `1200` | 整轮检测的总截止时间（秒），超时未完成的节点按失败处理 |
 | `MAX_CHECK_NODES` | `0` | 最多检测多少个节点，`0` 表示全部；按 Ping 从低到高取 |
-| `MIN_SUCCESS_RATIO` | `0` | 成功率低于该比例时拒绝发布（0–1），`0` 表示不启用 |
+| `MIN_SUCCESS_RATIO` | `0` | 成功率低于该比例时拒绝发布（0–1），`0` 表示不启用；工作流默认 `0.1`，建议 0.1 |
 | `MAX_RESIDENTIAL_PER_COUNTRY` | `20` | 每个国家/地区写入 nodes.txt 的住宅节点上限 |
 | `MAX_DATACENTER_PER_COUNTRY` | `10` | 每个国家/地区写入 nodes.txt 的机房节点上限 |
+| `MAX_UNKNOWN_PER_COUNTRY` | `5` | 每个国家/地区写入 nodes.txt 的未知类型节点上限，与机房名额分开计算 |
 | `EDGE_HOSTS` / `HOSTS_ENTRY` | 内置池 | 自定义优选域名池，逗号分隔，可带端口，如 `a.com:443,b.com:8443` |
 | `OPTIMAL_API` | `https://cf.090227.xyz/ct?ips=6&port=443` | 优选 API；返回每行一个 `IP:端口` 或 IPv6，支持逗号分隔多个 |
 | `PUBLIC_DIR` | `./public` | 产物目录 |
@@ -107,9 +111,10 @@ on:
   "duration_s": 68.2,
   "stats": {
     "raw_nodes": 95, "sstp_nodes": 87, "checked": 87,
-    "success": 31, "failed": 56, "worker_errors": 0,
+    "success": 31, "failed": 56, "worker_errors": 0, "worker_retried": 2,
     "timed_out": 0, "countries": 12,
-    "residential_est": 18, "datacenter_est": 13, "unknown_est": 0
+    "residential_est": 18, "datacenter_est": 13, "unknown_est": 0,
+    "residential_high_confidence": 15, "stable": 24, "new": 7
   },
   "countries": {
     "JP": {
@@ -123,7 +128,9 @@ on:
           "protocol": "sstp", "link": "sstp://vpn:vpn@public-vpn-153.opengw.net:443",
           "status": "success", "success": true,
           "latency_ms": 120, "colo": "NRT",
-          "residential": "residential",
+          "residential": "residential", "residential_confidence": 0.9,
+          "residential_reason": "worker_is_datacenter=false",
+          "prev_success": true, "consecutive_successes": 2, "stable": true,
           "exit": {"ip": "198.51.100.7", "country": "Japan", "country_code": "JP",
                    "city": "Tokyo", "asn": 1234, "org": "NTT EAST", "is_datacenter": false}
         }
@@ -173,7 +180,7 @@ A：流水线会**拒绝发布**并保留上一次结果，这是预期行为，
 A：VPN Gate 免费节点本身不稳定，且 Cloudflare 免费套餐的 CPU 配额可能不足以完成 SSTP 握手。可先用 `MAX_CHECK_NODES=10` 抽样确认，再考虑换自建检测机。
 
 **Q：`data.json` 里的住宅/机房准不准**
-A：主要依据 Worker 返回的出口 ASN 与 `is_datacenter` 标记（来自第三方 IP 库），仅供参考；标记为「未识别」的节点两者都不满足。
+A：主要依据 Worker 返回的出口 ASN 与 `is_datacenter` 标记（来自第三方 IP 库），仅供参考；每个节点都有 `residential_confidence`：Worker 标记为机房 0.95、住宅 0.9，靠 org 关键字推断的只有 0.65，无信号为 0。标记为「未识别」的节点两者都不满足。
 
 ## 已知限制
 

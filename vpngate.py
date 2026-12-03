@@ -104,6 +104,9 @@ DATA_CENTER_ORG_KEYWORDS = [
     "GOOGLE", "AMAZON", "AWS", "MICROSOFT", "OVH", "HETZNER", "DIGITALOCEAN",
     "AKAMAI", "CLOUDFLARE", "FASTLY", "RACKSPACE", "EQUINIX", "LINODE", "VULTR",
     "HURRICANE", "TENCENT", "ALIBABA", "ALIYUN", "LEASEWEB",
+    # 常见云 / VPS 机房（按 org 子串匹配）
+    "QUADRANET", "CHOOPA", "CONTABO", "IONOS", "ORACLE", "UPCLOUD", "KAMATERA",
+    "HOSTINGER",
 ]
 
 RESIDENTIAL_ORG_KEYWORDS = [
@@ -112,6 +115,10 @@ RESIDENTIAL_ORG_KEYWORDS = [
     "IIJ", "SEIKO", "CLEVER-NET", "AT&T", "COMCAST", "XFINITY", "VERIZON",
     "TELUS", "ROGERS", "BELL CANADA", "VODAFONE", "ORANGE", "DEUTSCHE TELEKOM",
     "BREEZE", "TIM S.P.A", "LIBERO", "FASTWEB", "FREE FRANCE", "BT OPEN",
+    # 韩国常见家宽 ISP
+    "KT", "KOREA TELECOM", "SK BROADBAND", "SK TELECOM", "LG UPLUS", "LG U+",
+    # 欧美常见家宽 ISP
+    "SPECTRUM", "CHARTER", "COX", "FRONTIER", "CENTURYLINK",
 ]
 
 COUNTRY_ZH = {
@@ -315,6 +322,7 @@ class Config:
     min_success_ratio: float
     max_residential_per_country: int
     max_datacenter_per_country: int
+    max_unknown_per_country: int
 
     @classmethod
     def load(cls) -> "Config":
@@ -336,7 +344,7 @@ class Config:
             vpngate_api=os.environ.get("VPNGATE_API", DEFAULT_VPNGATE_API),
             vpngate_mirror=os.environ.get("VPNGATE_MIRROR", DEFAULT_VPNGATE_MIRROR),
             worker_base=worker_base,
-            concurrency=_env_int("CHECK_CONCURRENCY", 32, minimum=1),
+            concurrency=_env_int("CHECK_CONCURRENCY", 16, minimum=1),
             check_timeout=_env_float("CHECK_TIMEOUT", 25.0, minimum=1.0),
             deadline_s=_env_float("CHECK_DEADLINE", 1200.0, minimum=30.0),
             http_timeout=_env_float("HTTP_TIMEOUT", 60.0, minimum=5.0),
@@ -349,6 +357,7 @@ class Config:
             min_success_ratio=_env_float("MIN_SUCCESS_RATIO", 0.0, minimum=0.0),
             max_residential_per_country=_env_int("MAX_RESIDENTIAL_PER_COUNTRY", 20),
             max_datacenter_per_country=_env_int("MAX_DATACENTER_PER_COUNTRY", 10),
+            max_unknown_per_country=_env_int("MAX_UNKNOWN_PER_COUNTRY", 5),
         )
 
 
@@ -609,18 +618,36 @@ def prioritize(nodes: list[Node]) -> list[Node]:
 # ---------------------------------------------------------------------------
 # 分类（以 Worker 的出口信息为准，缺失时才看 Operator 关键字）
 # ---------------------------------------------------------------------------
-def classify_network(org: str | None, is_datacenter: bool | None) -> str:
+def classify_network_detailed(
+    org: str | None, is_datacenter: bool | None
+) -> tuple[str, float, str]:
+    """带置信度的住宅/机房判定。
+
+    返回 (label, confidence, reason)：
+    - Worker 的 is_datacenter 标记最可信：True -> datacenter 0.95，
+      False -> residential 0.9；
+    - 无标记时退回 org 关键字匹配，置信度只有 0.65；
+    - 无任何信号 -> unknown 0.0。
+    """
     if is_datacenter is True:
-        return "datacenter"
+        return "datacenter", 0.95, "worker_is_datacenter=true"
     if is_datacenter is False:
-        return "residential"
+        return "residential", 0.9, "worker_is_datacenter=false"
     upper = (org or "").upper()
     if upper:
-        if any(keyword in upper for keyword in DATA_CENTER_ORG_KEYWORDS):
-            return "datacenter"
-        if any(keyword in upper for keyword in RESIDENTIAL_ORG_KEYWORDS):
-            return "residential"
-    return "unknown"
+        for keyword in DATA_CENTER_ORG_KEYWORDS:
+            if keyword in upper:
+                return "datacenter", 0.65, f"org_keyword:{keyword}"
+        for keyword in RESIDENTIAL_ORG_KEYWORDS:
+            if keyword in upper:
+                return "residential", 0.65, f"org_keyword:{keyword}"
+    return "unknown", 0.0, "no_signal"
+
+
+def classify_network(org: str | None, is_datacenter: bool | None) -> str:
+    """旧接口：只返回 label，保持向后兼容。"""
+    label, _confidence, _reason = classify_network_detailed(org, is_datacenter)
+    return label
 
 
 # ---------------------------------------------------------------------------
@@ -645,18 +672,39 @@ def check_one(
             "colo": None,
             "error": None,
             "worker_error": False,
+            "retried": False,
             "residential": "unknown",
+            "residential_confidence": 0.0,
+            "residential_reason": "not_checked",
         }
     )
     url = worker_base + quote(f"{node.host}:{node.port}", safe="")
-    try:
-        response = session.get(url, timeout=timeout)
-        if response.status_code != 200:
-            result["error"] = f"HTTP {response.status_code}"
+    # Worker 异常（非 200 / 请求异常 / 响应解析失败）单独重试一次，间隔 1 秒；
+    # 节点本身检测失败（payload success=false）不重试。重试后仍失败才算 worker_error。
+    for attempt in range(2):
+        try:
+            response = session.get(url, timeout=timeout)
+            if response.status_code != 200:
+                if attempt == 0:
+                    result["retried"] = True
+                    time.sleep(1)
+                    continue
+                result["error"] = f"HTTP {response.status_code}"
+                result["worker_error"] = True
+                result["residential_reason"] = "worker_error"
+                return result
+
+            payload = response.json()
+        except Exception as exc:  # noqa: BLE001 - 单节点失败不影响整体
+            if attempt == 0:
+                result["retried"] = True
+                time.sleep(1)
+                continue
+            result["error"] = f"{type(exc).__name__}: {exc}"
             result["worker_error"] = True
+            result["residential_reason"] = "worker_error"
             return result
 
-        payload = response.json()
         success = bool(payload.get("success"))
         result["success"] = success
         result["status"] = "success" if success else "failed"
@@ -680,14 +728,120 @@ def check_one(
                 "org": org,
                 "is_datacenter": exit_info.get("is_datacenter"),
             }
-            result["residential"] = classify_network(org, exit_info.get("is_datacenter"))
+            label, confidence, reason = classify_network_detailed(
+                org, exit_info.get("is_datacenter")
+            )
+            result["residential"] = label
+            result["residential_confidence"] = confidence
+            result["residential_reason"] = reason
         elif success:
             result["residential"] = "unknown"
+            result["residential_confidence"] = 0.0
+            result["residential_reason"] = "no_exit_info"
+        else:
+            result["residential_reason"] = "check_failed"
         return result
-    except Exception as exc:  # noqa: BLE001 - 单节点失败不影响整体
-        result["error"] = f"{type(exc).__name__}: {exc}"
-        result["worker_error"] = True
-        return result
+    return result
+
+
+def check_worker_health(cfg: Config, session: requests.Session) -> bool:
+    """检测前用 www.iplocate.io:443 做一次 Worker 探针。
+
+    只要 Worker 返回 HTTP 200 且是合法 JSON，就算 Worker 可用——
+    探针目标本身不是 SSTP 节点，payload 的 success 可能是 False，
+    这不代表 Worker 挂了。探针失败直接 die，别把几十个节点都测一遍。
+    """
+    url = cfg.worker_base + quote("www.iplocate.io:443", safe="")
+    try:
+        response = session.get(url, timeout=cfg.check_timeout)
+        if response.status_code != 200:
+            die(
+                "CLOUDFLARE WORKER",
+                f"Worker 健康检查失败（HTTP {response.status_code}），"
+                "请先确认 Worker 部署/路由正常，本次不检测节点",
+            )
+        response.json()
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        die(
+            "CLOUDFLARE WORKER",
+            f"Worker 健康检查失败（{type(exc).__name__}: {exc}），"
+            "请先确认 Worker 部署/路由正常，本次不检测节点",
+        )
+    log("CLOUDFLARE WORKER", "Worker 健康检查通过")
+    return True
+
+
+def fetch_previous_data(cfg: Config, session: requests.Session) -> dict[str, Any] | None:
+    """从已发布的 data.json 拉上一轮结果（用于历史稳定性）。
+
+    把 cfg.nodes_url 的 nodes.txt 换成 data.json，超时 15 秒。
+    拉不到、状态码非 200、不是合法 JSON、结构不对，都静默返回 None，
+    绝不让它导致整轮失败——无上一轮时按首轮处理。
+    """
+    nodes_url = (cfg.nodes_url or "").strip()
+    if "nodes.txt" not in nodes_url:
+        return None
+    data_url = nodes_url.replace("nodes.txt", "data.json")
+    try:
+        response = session.get(data_url, timeout=min(cfg.http_timeout, 15))
+        if response.status_code != 200:
+            return None
+        data = response.json()
+    except Exception:  # noqa: BLE001 - 上一轮数据只是加分项
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("countries"), dict):
+        return None
+    return data
+
+
+def apply_history(
+    results: list[dict[str, Any]], previous_data: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """给每个结果加 prev_success / consecutive_successes / stable。
+
+    - 无上一轮数据：成功节点 stable=True、consecutive_successes=1（首轮照常发布）；
+    - 有上一轮数据：stable = 本轮成功且上一轮也成功，
+      consecutive_successes 为 2（连续两次）/ 1（本轮新出现）/ 0（本轮失败）。
+    """
+    prev_success: set[tuple[str, int]] = set()
+    if previous_data:
+        for group in previous_data.get("countries", {}).values():
+            if not isinstance(group, dict):
+                continue
+            for node in group.get("nodes") or []:
+                if not isinstance(node, dict) or not node.get("success"):
+                    continue
+                host = str(node.get("host") or "").strip().lower()
+                try:
+                    port = int(node.get("port"))
+                except (TypeError, ValueError):
+                    continue
+                if host:
+                    prev_success.add((host, port))
+
+    for result in results:
+        host = str(result.get("host") or "").strip().lower()
+        try:
+            port = int(result.get("port"))
+        except (TypeError, ValueError):
+            port = 0
+        was_success = (host, port) in prev_success
+        result["prev_success"] = was_success
+        if not result.get("success"):
+            result["consecutive_successes"] = 0
+            result["stable"] = False
+        elif previous_data is None:
+            result["consecutive_successes"] = 1
+            result["stable"] = True
+        elif was_success:
+            result["consecutive_successes"] = 2
+            result["stable"] = True
+        else:
+            result["consecutive_successes"] = 1
+            result["stable"] = False
+    return results
 
 
 def check_all(
@@ -735,7 +889,10 @@ def check_all(
                 "colo": None,
                 "error": "整体检测超时，未完成",
                 "worker_error": False,
+                "retried": False,
                 "residential": "unknown",
+                "residential_confidence": 0.0,
+                "residential_reason": "not_checked",
             }
         )
         results.append(stub)
@@ -823,8 +980,15 @@ def build_outputs(
         group["residential"] = sum(1 for n in group["nodes"] if n.get("residential") == "residential")
         group["datacenter"] = sum(1 for n in group["nodes"] if n.get("residential") == "datacenter")
         group["unknown"] = group["count"] - group["residential"] - group["datacenter"]
+        group["stable"] = sum(1 for n in group["nodes"] if n.get("stable", True))
+        group["new"] = group["count"] - group["stable"]
         group["nodes"].sort(
-            key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0)
+            key=lambda n: (
+                n.get("residential") != "residential",
+                not n.get("stable", True),
+                n.get("latency_ms") is None,
+                n.get("latency_ms") or 0,
+            )
         )
 
     stats = {
@@ -834,11 +998,20 @@ def build_outputs(
         "success": len(available),
         "failed": len(results) - len(available),
         "worker_errors": sum(1 for r in results if r.get("worker_error")),
+        "worker_retried": sum(1 for r in results if r.get("retried")),
         "timed_out": timed_out,
         "countries": len(countries),
         "residential_est": sum(1 for n in available if n.get("residential") == "residential"),
         "datacenter_est": sum(1 for n in available if n.get("residential") == "datacenter"),
         "unknown_est": sum(1 for n in available if n.get("residential") == "unknown"),
+        "residential_high_confidence": sum(
+            1
+            for n in available
+            if n.get("residential") == "residential"
+            and (n.get("residential_confidence") or 0) >= 0.9
+        ),
+        "stable": sum(1 for n in available if n.get("stable", True)),
+        "new": sum(1 for n in available if not n.get("stable", True)),
     }
     return {
         "schema_version": SCHEMA_VERSION,
@@ -863,13 +1036,25 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
     )
     for code, group in ordered:
         name = COUNTRY_ZH.get(code) or group.get("name") or code
+        # 每类内部 stable 优先、再按延迟排序；unstable 只用来补满名额。
+        # 三类分别限量：unknown 不再挤占机房名额。
         nodes = sorted(
             group["nodes"],
-            key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0),
+            key=lambda n: (
+                n.get("residential") != "residential",
+                not n.get("stable", True),
+                n.get("latency_ms") is None,
+                n.get("latency_ms") or 0,
+            ),
         )
         residential = [n for n in nodes if n.get("residential") == "residential"]
-        others = [n for n in nodes if n.get("residential") != "residential"]
-        chosen = residential[: cfg.max_residential_per_country] + others[: cfg.max_datacenter_per_country]
+        datacenter = [n for n in nodes if n.get("residential") == "datacenter"]
+        unknown = [n for n in nodes if n.get("residential") not in ("residential", "datacenter")]
+        chosen = (
+            residential[: cfg.max_residential_per_country]
+            + datacenter[: cfg.max_datacenter_per_country]
+            + unknown[: cfg.max_unknown_per_country]
+        )
         counters = {"residential": 0, "datacenter": 0, "unknown": 0}
         for node in chosen:
             link = f"sstp://vpn:vpn@{node['host']}:{node['port']}"
@@ -932,9 +1117,11 @@ def write_step_summary(data: dict[str, Any], nodes_count: int, cfg: Config) -> N
         f"| SSTP 候选 | {stats['sstp_nodes']} |\n",
         f"| 已检测 | {stats['checked']} |\n",
         f"| 可用 | {stats['success']} |\n",
-        f"| 失败 | {stats['failed']}（Worker 异常 {stats['worker_errors']}）|\n",
+        f"| 失败 | {stats['failed']}（Worker 异常 {stats['worker_errors']}，重试 {stats.get('worker_retried', 0)}）|\n",
         f"| 国家/地区 | {stats['countries']} |\n",
         f"| 住宅 / 机房 / 未知 | {stats['residential_est']} / {stats['datacenter_est']} / {stats['unknown_est']} |\n",
+        f"| 住宅高置信度（≥0.9） | {stats.get('residential_high_confidence', 0)} |\n",
+        f"| 稳定 / 新出现 | {stats.get('stable', 0)} / {stats.get('new', 0)} |\n",
         f"| 发布节点行数 | {nodes_count} |\n",
         f"| 用时 | {data['duration_s']}s |\n",
         f"| 数据源 | {data['source']} |\n",
@@ -980,15 +1167,32 @@ def main() -> None:
     log("VPN GATE", f"原始节点 {raw_count}, SSTP {sstp_count}, 去重后 {len(unique_nodes)}")
     log("CLOUDFLARE WORKER", f"提交检测: {len(unique_nodes)}")
 
+    check_worker_health(cfg, session)
+
     check_started = time.time()
     results, timed_out = check_all(unique_nodes, session, cfg)
     elapsed = time.time() - check_started
 
+    # 历史稳定性：上一轮拉不到也不阻塞本轮。
+    previous_data = fetch_previous_data(cfg, session)
+    apply_history(results, previous_data)
+    stable_count = sum(1 for r in results if r.get("success") and r.get("stable", True))
+    log(
+        "HISTORY",
+        f"上一轮数据 {'可用' if previous_data is not None else '不可用（按首轮处理）'}，"
+        f"稳定节点 {stable_count} 个",
+    )
+
     success = [r for r in results if r.get("success")]
     failed = [r for r in results if not r.get("success")]
     worker_errors = [r for r in failed if r.get("worker_error")]
+    worker_retried = sum(1 for r in results if r.get("retried"))
 
-    log("CLOUDFLARE WORKER", f"成功 {len(success)}, 失败 {len(failed)}（Worker 异常 {len(worker_errors)}）, 用时 {elapsed:.1f}s")
+    log(
+        "CLOUDFLARE WORKER",
+        f"成功 {len(success)}（稳定 {stable_count}）, 失败 {len(failed)}"
+        f"（Worker 异常 {len(worker_errors)}，重试 {worker_retried}）, 用时 {elapsed:.1f}s",
+    )
 
     if unique_nodes and not success and len(worker_errors) == len(unique_nodes):
         die("CLOUDFLARE WORKER", "检测 Worker 全部请求异常，本次不发布（保留上一次产物）")

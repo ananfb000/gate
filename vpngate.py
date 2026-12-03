@@ -51,41 +51,28 @@ DEFAULT_VPNGATE_API = "http://www.vpngate.net/api/iphone/"
 DEFAULT_VPNGATE_MIRROR = (
     "https://raw.githubusercontent.com/fdciabdul/Vpngate-Scraper-API/main/json/data.json"
 )
-DEFAULT_OPTIMAL_API = ""
+DEFAULT_OPTIMAL_API = "https://090227.pages.dev/ct?ips=6&port=443,https://bestcf.pages.dev/vps789/top10.txt,https://bestcf.pages.dev/domain/senflare/all.txt"
 
 # 占位符检测：命中任意一个就认为用户还没配置
 PLACEHOLDER_MARKERS = ("你的", "YOUR_", "YOUR-", "example.com", "yourdomain")
 
 # 静态优选域名池（可用 EDGE_HOSTS 整体覆盖）
 DEFAULT_EDGE_HOSTS = [
-    "cloudflare.seeck.cn:443",
-    "ctcc.cloudflare.seeck.cn:443",
-    "na.877774.xyz:443",
-    "cf.877774.xyz:443",
-    "21wiz.com:443",
-    "1xbet.com:443",
+    "152.70.98.88:443",
+    "179.255.141.129:443",
+    "179.253.226.223:443",
+    "131.143.181.80:443",
+    "179.255.103.199:443",
+    "ptk.ircf.space:443",
+    "172.64.52.156:443",
+    "saas.sin.fan:443",
     "ipv4.ircf.space:443",
     "cf.ircf.space:443",
-    "cf-cname.xingpingcn.top:443",
-    "store.ubi.com:443",
-    "serviceshub.samsclub.com:443",
-    "www.allianz.com:443",
-    "www.shopify.com:443",
-    "saas.sin.fan:443",
-    "saas.sin.fan:443",
-    "www.mfyx.cn:443",
-    "cf.nyanya.moe:443",
     "cf.877774.xyz:443",
     "cdn.204910.best:443",
     "cdn.ctn32.us.kg:443",
     "p.etime.vip:443",
     "cmcc.vvvv.ee:443",
-    "cfsaas.080112.xyz:443",
-    "cdn.aneko.ink:443",
-    "hk.cf.3666888.xyz:443",
-    "best.hzample.kdns.fr:443",
-    "ctsg.cfyx.aliyun.20237737.xyz:443",
-    "china-unicom.cname.cloudflare.468123.xyz:443",
 ]
 
 DATA_CENTER_ORG_KEYWORDS = [

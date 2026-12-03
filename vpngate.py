@@ -51,14 +51,35 @@ DEFAULT_VPNGATE_API = "http://www.vpngate.net/api/iphone/"
 DEFAULT_VPNGATE_MIRROR = (
     "https://raw.githubusercontent.com/fdciabdul/Vpngate-Scraper-API/main/json/data.json"
 )
-DEFAULT_OPTIMAL_API = "https://090227.pages.dev/ct?ips=6&port=443,https://cf.090227.xyz/ct?ips=6&port=443,https://bestcf.pages.dev/vps789/top20.txt,https://776771.xyz/all.txt"
+DEFAULT_OPTIMAL_API = ""
 
 # 占位符检测：命中任意一个就认为用户还没配置
 PLACEHOLDER_MARKERS = ("你的", "YOUR_", "YOUR-", "example.com", "yourdomain")
 
 # 静态优选域名池（可用 EDGE_HOSTS 整体覆盖）
 DEFAULT_EDGE_HOSTS = [
-
+      "172.66.0.172:443,162.159.197.1:443,store.ubi.com:443,cfyx.aliyun.20237737.xyz:443",
+     "172.66.0.118:443,ikankeji.com:443,cfsaas.080112.xyz:443,ctcc.cloudflare.seeck.cn:443",
+    "172.66.1.250:443,rtl.ircf.space:443,162.159.198.1:443,sht.ircf.space:443",
+    "104.17.145.145:443,162.159.198.1:443,104.17.114.60:443,172.64.152.191:443,104.17.103.124:443",
+    "104.17.22.231:443,ctcc.cloudflare.seeck.cn:443,172.64.229.160:443,172.64.229.97:443",
+    "172.67.74.177:443",
+    "cloudflare.seeck.cn:443,openai.com:443,glassdoor.com:443,chrono24.com:443",
+    "152.70.98.88:443",
+    "188.164.248.18:443",
+    "104.26.11.140:443",
+    "131.143.181.80:443",
+    "179.255.103.199:443",
+    "ptk.ircf.space:443",
+    "172.64.52.156:443",
+    "saas.sin.fan:443",
+    "ipv4.ircf.space:443",
+    "cf.ircf.space:443",
+    "cf.877774.xyz:443",
+    "cdn.204910.best:443",
+    "cdn.ctn32.us.kg:443",
+    "p.etime.vip:443",
+    "cmcc.vvvv.ee:443",
 ]
 
 DATA_CENTER_ORG_KEYWORDS = [

@@ -67,7 +67,7 @@ DEFAULT_EDGE_HOSTS = [
     "cloudflare.seeck.cn:443",
     "openai.com:443",
     "glassdoor.com:443",
-    chrono24.com:443",
+    "chrono24.com:443",
     "162.159.197.1:443",
     "store.ubi.com:443",
     "cfyx.aliyun.20237737.xyz:443",

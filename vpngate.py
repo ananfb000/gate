@@ -63,17 +63,20 @@ PLACEHOLDER_MARKERS = ("你的", "YOUR_", "YOUR-", "example.com", "yourdomain")
 
 # 静态优选域名池（可用 EDGE_HOSTS 整体覆盖）
 DEFAULT_EDGE_HOSTS = [
+    "172.66.0.172:443",
+    "172.66.0.118:443",
+    "104.17.145.145:443",
+    "162.159.21.120:443",
+    "162.159.240.39:443",
+    "104.18.186.20:443",
     "219.76.13.177:443",
     "219.76.13.166:443",
+    "ct.cf.090227.xyz:443",
+    "china-telecom.cname.cloudflare.468123.xyz:443",
+    "ctcc.cloudflare.seeck.cn:443",
     "serviceshub.samsclub.com:443",
     "www.speedtest.net:443",
     "staticdelivery.nexusmods.com:443",
-    "172.237.6.212:443",
-    "152.175.38.45:443",
-    "104.18.35.17:443",  
-    "www.shopify.com:443",
-    "www.udemy.com:443",
-    "store.ubi.com:443",
 ]
 
 DATA_CENTER_ORG_KEYWORDS = [

@@ -68,18 +68,12 @@ DEFAULT_EDGE_HOSTS = [
     "serviceshub.samsclub.com:443",
     "www.speedtest.net:443",
     "staticdelivery.nexusmods.com:443",
-    "219.76.13.181:443",
     "172.237.6.212:443",
-    "172.104.120.92:443",
     "152.175.38.45:443",
-    "152.67.214.155:443",
     "104.18.35.17:443",  
     "www.shopify.com:443",
-    "shopify.com:443",
-    "www.visa.com:443",
     "www.udemy.com:443",
     "store.ubi.com:443",
-    "www.allianz.com:443",
 ]
 
 DATA_CENTER_ORG_KEYWORDS = [

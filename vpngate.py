@@ -67,15 +67,16 @@ DEFAULT_EDGE_HOSTS = [
     "172.66.0.118:443",
     "172.66.1.250:443",
     "188.164.248.18:443",
-    "104.17.145.145:443",
-    "104.18.174.59:443",
-    "104.19.136.178:443",
+    "104.19.73.135:443",
+    "104.16.118.6:443",
     "ct.cf.090227.xyz:443",
     "china-telecom.cname.cloudflare.468123.xyz:443",
     "ctcc.cloudflare.seeck.cn:443",
+    "219.76.13.177:443",
+    "219.76.13.166:443",
     "serviceshub.samsclub.com:443",
     "www.speedtest.net:443",
-    "www.shopify.com:443",
+    "staticdelivery.nexusmods.com:443",
 ]
 
 DATA_CENTER_ORG_KEYWORDS = [

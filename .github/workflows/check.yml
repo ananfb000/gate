@@ -9,7 +9,7 @@ name: VPN Gate Node Check
 
 on:
   schedule:
-    - cron: '23 0,15 * * *'
+    - cron: '23 0,6,12,18 * * *'
   workflow_dispatch:
     inputs:
       max_nodes:
